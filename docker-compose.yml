@@ -1,0 +1,110 @@
+version: '3.8'
+
+services:
+  mosquitto:
+    image: eclipse-mosquitto:2.0
+    container_name: greenhouse-mqtt
+    ports:
+      - "1883:1883"
+      - "9001:9001"
+    volumes:
+      - ./config/mosquitto.conf:/mosquitto/config/mosquitto.conf
+      - mosquitto-data:/mosquitto/data
+    restart: unless-stopped
+    networks: [greenhouse-net]
+
+  influxdb:
+    image: influxdb:2.7
+    container_name: greenhouse-influxdb
+    ports:
+      - "8086:8086"
+    environment:
+      DOCKER_INFLUXDB_INIT_MODE: setup
+      DOCKER_INFLUXDB_INIT_USERNAME: admin
+      DOCKER_INFLUXDB_INIT_PASSWORD: ${INFLUXDB_PASSWORD:-changeme123}
+      DOCKER_INFLUXDB_INIT_ORG: greenhouse-org
+      DOCKER_INFLUXDB_INIT_BUCKET: sensors
+      DOCKER_INFLUXDB_INIT_RETENTION: 30d
+      DOCKER_INFLUXDB_INIT_ADMIN_TOKEN: ${INFLUXDB_TOKEN:-mytoken}
+    volumes:
+      - influxdb-data:/var/lib/influxdb2
+    restart: unless-stopped
+    networks: [greenhouse-net]
+
+  node-red:
+    image: nodered/node-red:3.1
+    container_name: greenhouse-nodered
+    ports:
+      - "1880:1880"
+    volumes:
+      - node-red-data:/data
+    environment:
+      NODE_RED_CREDENTIAL_SECRET: ${NODE_RED_SECRET:-secret}
+    depends_on: [mosquitto, influxdb]
+    restart: unless-stopped
+    networks: [greenhouse-net]
+
+  grafana:
+    image: grafana/grafana:10.2.0
+    container_name: greenhouse-grafana
+    ports:
+      - "3000:3000"
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:-admin}
+    volumes:
+      - grafana-data:/var/lib/grafana
+    depends_on: [influxdb]
+    restart: unless-stopped
+    networks: [greenhouse-net]
+
+  sensor-simulator:
+    build:
+      context: ./simulator
+      dockerfile: Dockerfile
+    container_name: greenhouse-simulator
+    environment:
+      MQTT_BROKER: mosquitto
+      MQTT_PORT: 1883
+      NUM_SENSORS: 9
+      PUBLISH_INTERVAL: 30
+    depends_on: [mosquitto]
+    restart: unless-stopped
+    networks: [greenhouse-net]
+
+  edge-ai:
+    build:
+      context: ./edge
+      dockerfile: Dockerfile
+    container_name: greenhouse-edge-ai
+    environment:
+      MQTT_BROKER: mosquitto
+      MODEL_PATH: /models/greenhouse_model.tflite
+      ENABLE_FALLBACK: "true"
+    volumes:
+      - ./models:/models:ro
+    depends_on: [mosquitto]
+    restart: unless-stopped
+    networks: [greenhouse-net]
+
+  postgres:
+    image: postgres:15-alpine
+    container_name: greenhouse-postgres
+    environment:
+      POSTGRES_DB: greenhouse
+      POSTGRES_USER: admin
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-pgpassword}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    restart: unless-stopped
+    networks: [greenhouse-net]
+
+networks:
+  greenhouse-net:
+    driver: bridge
+
+volumes:
+  mosquitto-data:
+  influxdb-data:
+  node-red-data:
+  grafana-data:
+  postgres-data:
